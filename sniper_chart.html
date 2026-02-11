@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sniper Framework — Live Chart</title>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.6.0/socket.io.min.js"></script>
+<style>
+/* ── Reset ────────────────────────────────────────────── */
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:#0a0e27;color:#e0e0e0;overflow-x:hidden}
+
+/* ── Header ───────────────────────────────────────────── */
+.header{background:linear-gradient(135deg,#1a1f3a,#0f1628);padding:16px 32px;border-bottom:2px solid #2a3f5f;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px}
+.title{font-size:24px;font-weight:700;color:#00d9ff;white-space:nowrap}
+.controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.control-group{display:flex;align-items:center;gap:6px}
+label{font-size:12px;color:#a0a0a0;font-weight:500}
+select,input{background:#1a1f3a;color:#e0e0e0;border:1px solid #2a3f5f;padding:7px 10px;border-radius:6px;font-size:13px;cursor:pointer;transition:.2s}
+select:hover,input:hover{border-color:#00d9ff}
+select:focus,input:focus{outline:none;border-color:#00d9ff;box-shadow:0 0 0 2px rgba(0,217,255,.15)}
+
+/* ── Connection badge ─────────────────────────────────── */
+.conn-badge{display:flex;align-items:center;gap:7px;padding:5px 12px;border-radius:6px;font-size:12px;font-weight:600;transition:.3s}
+.conn-badge.live{background:rgba(0,255,136,.1);border:1px solid #00ff88;color:#00ff88}
+.conn-badge.dead{background:rgba(255,68,68,.12);border:1px solid #ff4444;color:#ff4444}
+.conn-dot{width:9px;height:9px;border-radius:50%}
+.conn-badge.live .conn-dot{background:#00ff88;animation:pulse 2s infinite}
+.conn-badge.dead .conn-dot{background:#ff4444}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+
+/* ── Regime badge ─────────────────────────────────────── */
+.regime-badge{padding:4px 10px;border-radius:5px;font-size:11px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;transition:.3s}
+.regime-badge.trending_bull{background:rgba(0,255,136,.15);color:#00ff88;border:1px solid #00ff88}
+.regime-badge.trending_bear{background:rgba(255,68,68,.15);color:#ff4444;border:1px solid #ff4444}
+.regime-badge.ranging{background:rgba(0,217,255,.12);color:#00d9ff;border:1px solid #00d9ff}
+.regime-badge.high_vol{background:rgba(255,170,0,.15);color:#ffaa00;border:1px solid #ffaa00}
+
+.timestamp{font-size:11px;color:#606060}
+
+/* ── Chart panels ─────────────────────────────────────── */
+.chart-container{padding:16px 32px;max-width:1800px;margin:0 auto}
+.chart-section{background:#0f1628;border:1px solid #2a3f5f;border-radius:10px;padding:16px;margin-bottom:14px;box-shadow:0 4px 18px rgba(0,0,0,.28)}
+.chart-title{font-size:14px;font-weight:600;color:#00d9ff;margin-bottom:10px;text-transform:uppercase;letter-spacing:.8px}
+
+/* ── Candlesticks ─────────────────────────────────────── */
+.candle.up{fill:#00ff88}.candle.down{fill:#ff4444}
+.wick{stroke:#808080;stroke-width:1}
+.ema-fast{fill:none;stroke:#ffaa00;stroke-width:1.5}
+.ema-slow{fill:none;stroke:#00d9ff;stroke-width:1.5}
+.ema-trend{fill:none;stroke:#ff00ff;stroke-width:1.5;opacity:.55}
+.signal-marker{cursor:pointer}
+.signal-marker.long{fill:#00ff88;stroke:#fff;stroke-width:2}
+.signal-marker.short{fill:#ff4444;stroke:#fff;stroke-width:2}
+
+/* Signal flash animation */
+@keyframes signal-flash{0%{r:6;opacity:1}50%{r:14;opacity:.4}100%{r:6;opacity:1}}
+.signal-flash{animation:signal-flash .5s ease-in-out 3}
+
+/* ── Axes / grid ──────────────────────────────────────── */
+.axis text{fill:#808080;font-size:10px}.axis path,.axis line{stroke:#2a3f5f}
+.grid line{stroke:#1a1f3a;stroke-opacity:.5}
+.crosshair{stroke:#00d9ff;stroke-width:1;stroke-dasharray:4;opacity:.65}
+
+/* ── RSI / Volume ─────────────────────────────────────── */
+.rsi-line{fill:none;stroke:#ffaa00;stroke-width:2}
+.rsi-zone{fill:#2a3f5f;opacity:.2}
+.volume-bar.up{fill:rgba(0,255,136,.45)}.volume-bar.down{fill:rgba(255,68,68,.45)}
+
+/* ── Tooltip ──────────────────────────────────────────── */
+.tooltip{position:absolute;background:rgba(15,22,40,.96);border:1px solid #00d9ff;border-radius:8px;padding:10px 12px;pointer-events:none;display:none;font-size:11px;z-index:1000;box-shadow:0 4px 14px rgba(0,0,0,.5)}
+.tooltip-row{display:flex;justify-content:space-between;gap:16px;margin:2px 0}
+.tooltip-label{color:#a0a0a0}.tooltip-value{color:#e0e0e0;font-weight:600}
+
+/* ── Stats bar ────────────────────────────────────────── */
+.stats-bar{display:flex;gap:28px;padding:12px 32px;background:#0f1628;border-top:1px solid #2a3f5f;flex-wrap:wrap;justify-content:center}
+.stat{display:flex;flex-direction:column;align-items:center;gap:3px}
+.stat-label{font-size:10px;color:#808080;text-transform:uppercase;letter-spacing:.4px}
+.stat-value{font-size:17px;font-weight:700;color:#00d9ff}
+.stat-value.positive{color:#00ff88}.stat-value.negative{color:#ff4444}
+
+.loading{text-align:center;padding:36px;font-size:15px;color:#808080}
+.error{text-align:center;padding:36px;font-size:15px;color:#ff4444;background:rgba(255,68,68,.08);border:1px solid #ff4444;border-radius:8px;margin:16px 32px}
+
+button{background:#00d9ff;color:#0a0e27;border:none;padding:7px 14px;border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;transition:.2s}
+button:hover{background:#00b8d4;box-shadow:0 4px 12px rgba(0,217,255,.3)}
+</style>
+</head>
+<body>
+
+<!-- ═══════════ HEADER ═══════════ -->
+<div class="header">
+  <div class="title">⚡ SNIPER FRAMEWORK</div>
+  <div class="controls">
+    <div class="control-group">
+      <label for="sym">Symbol</label>
+      <select id="sym">
+        <option value="NIFTY">NIFTY</option>
+        <option value="BANKNIFTY">BANKNIFTY</option>
+        <option value="RELIANCE">RELIANCE</option>
+        <option value="TCS">TCS</option>
+        <option value="INFY">INFY</option>
+        <option value="HDFCBANK">HDFCBANK</option>
+        <option value="ICICIBANK">ICICIBANK</option>
+        <option value="SBIN">SBIN</option>
+      </select>
+    </div>
+    <div class="control-group">
+      <label for="tf">Timeframe</label>
+      <select id="tf">
+        <option value="1m">1 Min</option>
+        <option value="5m" selected>5 Min</option>
+        <option value="15m">15 Min</option>
+        <option value="1d">1 Day</option>
+      </select>
+    </div>
+    <div class="control-group">
+      <label for="bars">Bars</label>
+      <input id="bars" type="number" value="200" min="50" max="1000" step="50">
+    </div>
+
+    <span id="regimeBadge" class="regime-badge ranging">RANGING</span>
+
+    <div id="connBadge" class="conn-badge dead">
+      <span class="conn-dot"></span><span id="connText">OFFLINE</span>
+    </div>
+    <span class="timestamp" id="tsLabel">--</span>
+  </div>
+</div>
+
+<!-- ═══════════ CHARTS ═══════════ -->
+<div class="chart-container">
+  <div id="loading" class="loading">Connecting to server&hellip;</div>
+  <div id="error" class="error" style="display:none"></div>
+  <div id="charts" style="display:none">
+    <div class="chart-section"><div class="chart-title">Price &amp; Signals</div><div id="priceChart"></div></div>
+    <div class="chart-section"><div class="chart-title">RSI</div><div id="rsiChart"></div></div>
+    <div class="chart-section"><div class="chart-title">Volume</div><div id="volumeChart"></div></div>
+  </div>
+</div>
+
+<div class="stats-bar" id="statsBar" style="display:none">
+  <div class="stat"><div class="stat-label">Last Price</div><div class="stat-value" id="sPrice">-</div></div>
+  <div class="stat"><div class="stat-label">Bars</div><div class="stat-value" id="sBars">-</div></div>
+  <div class="stat"><div class="stat-label">Signals</div><div class="stat-value" id="sSignals">-</div></div>
+  <div class="stat"><div class="stat-label">Long</div><div class="stat-value positive" id="sLong">-</div></div>
+  <div class="stat"><div class="stat-label">Short</div><div class="stat-value negative" id="sShort">-</div></div>
+</div>
+
+<div class="tooltip" id="tooltip"></div>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     SCRIPT
+     ═══════════════════════════════════════════════════════════════════════ -->
+<script>
+"use strict";
+
+/* ── state ───────────────────────────────────────────── */
+let DATA    = [];           // current bar array
+let socket  = null;
+let reconnTimer = null;
+
+/* ── layout constants ────────────────────────────────── */
+const M = {top:16, right:56, bottom:28, left:56};
+let W = Math.min(1600, innerWidth - 80) - M.left - M.right;
+const PH = 380, RH = 130, VH = 105;
+
+/* ── DOM shortcuts ───────────────────────────────────── */
+const $  = id => document.getElementById(id);
+const symSel  = $("sym");
+const tfSel   = $("tf");
+const barInp  = $("bars");
+
+/* ── audio beep (generated, no external file) ────────── */
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+function beep(){
+  try{
+    const ctx=new AudioCtx(), o=ctx.createOscillator(), g=ctx.createGain();
+    o.type="sine"; o.frequency.value=880;
+    g.gain.value=0.12;
+    o.connect(g); g.connect(ctx.destination);
+    o.start(); o.stop(ctx.currentTime+0.12);
+  }catch(e){}
+}
+
+/* ════════════════════════════════════════════════════════
+   SOCKET.IO
+   ════════════════════════════════════════════════════════ */
+
+function connectSocket(){
+  if(socket && socket.connected) return;
+  socket = io("/chart", {
+    transports:["websocket","polling"],
+    reconnection: true,
+    reconnectionDelay: 5000,
+    reconnectionAttempts: Infinity,
+  });
+
+  socket.on("connect", ()=>{
+    setConn(true);
+    loadHistoryThenSubscribe();
+  });
+
+  socket.on("disconnect", ()=>{ setConn(false); });
+  socket.on("connect_error",()=>{ setConn(false); });
+
+  /* ── live candle update ──────────────────────────── */
+  socket.on("candle_update", bar=>{
+    if(!DATA.length) return;
+    const last = DATA[DATA.length-1];
+    // Same bar (same datetime) → update in place, else append
+    if(last.datetime === bar.datetime){
+      Object.assign(last, bar);
+    } else {
+      DATA.push(bar);
+      if(DATA.length > 600) DATA.shift();  // keep buffer bounded
+    }
+    incrementalRedraw();
+    updateTimestamp(bar.server_ts || bar.datetime);
+  });
+
+  /* ── regime change ───────────────────────────────── */
+  socket.on("regime_change", ev=>{
+    setRegime(ev.new);
+  });
+
+  /* ── signal fired ────────────────────────────────── */
+  socket.on("signal_fired", bar=>{
+    beep();
+    flashLatestSignal();
+  });
+}
+
+function subscribe(){
+  if(!socket || !socket.connected) return;
+  socket.emit("subscribe",{symbol:symSel.value, timeframe:tfSel.value});
+}
+function unsubscribe(){
+  if(!socket || !socket.connected) return;
+  socket.emit("unsubscribe",{});
+}
+
+/* ════════════════════════════════════════════════════════
+   REST: initial history load
+   ════════════════════════════════════════════════════════ */
+
+async function loadHistoryThenSubscribe(){
+  $("loading").style.display="block";
+  $("error").style.display="none";
+  $("charts").style.display="none";
+  $("statsBar").style.display="none";
+
+  const sym = symSel.value, tf = tfSel.value, nb = barInp.value;
+  try{
+    const r = await fetch(`/api/data?symbol=${sym}&bars=${nb}&timeframe=${tf}`);
+    if(!r.ok){ const e=await r.json(); throw new Error(e.error||"fetch failed"); }
+    const j = await r.json();
+    DATA = j.data;
+    updateStats(j.stats);
+    if(DATA.length){
+      const last=DATA[DATA.length-1];
+      setRegime(last.regime);
+      updateTimestamp(j.timestamp);
+    }
+    fullRedraw();
+    $("loading").style.display="none";
+    $("charts").style.display="block";
+    $("statsBar").style.display="flex";
+
+    // now subscribe for live updates
+    subscribe();
+  }catch(e){
+    $("loading").style.display="none";
+    $("error").textContent="Error: "+e.message;
+    $("error").style.display="block";
+  }
+}
+
+/* ════════════════════════════════════════════════════════
+   DRAWING — full redraw  (used on initial load / resize)
+   ════════════════════════════════════════════════════════ */
+
+function fullRedraw(){
+  drawPrice(DATA);
+  drawRSI(DATA);
+  drawVolume(DATA);
+  updateStats(null);
+}
+
+/* incremental redraw — simply redraws all three panels
+   (D3 bindining is fast enough for <600 bars) */
+function incrementalRedraw(){
+  drawPrice(DATA);
+  drawRSI(DATA);
+  drawVolume(DATA);
+  updateStats(null);
+}
+
+/* ── Price chart ─────────────────────────────────────── */
+function drawPrice(data){
+  d3.select("#priceChart").selectAll("*").remove();
+  if(!data.length) return;
+  const svg=d3.select("#priceChart").append("svg").attr("width",W+M.left+M.right).attr("height",PH+M.top+M.bottom);
+  const g=svg.append("g").attr("transform",`translate(${M.left},${M.top})`);
+
+  const x=d3.scaleLinear().domain([0,data.length-1]).range([0,W]);
+  const y=d3.scaleLinear().domain([d3.min(data,d=>d.low)*.998,d3.max(data,d=>d.high)*1.002]).range([PH,0]);
+  const cw=Math.max(2,W/data.length*.7);
+
+  // grid
+  g.append("g").attr("class","grid").attr("opacity",.3).call(d3.axisLeft(y).tickSize(-W).tickFormat(""));
+
+  // wicks
+  g.selectAll(".wick").data(data).enter().append("line").attr("class","wick")
+    .attr("x1",(d,i)=>x(i)).attr("x2",(d,i)=>x(i)).attr("y1",d=>y(d.high)).attr("y2",d=>y(d.low));
+
+  // bodies
+  g.selectAll(".candle").data(data).enter().append("rect")
+    .attr("class",d=>"candle "+(d.close>=d.open?"up":"down"))
+    .attr("x",(d,i)=>x(i)-cw/2).attr("y",d=>y(Math.max(d.open,d.close)))
+    .attr("width",cw).attr("height",d=>Math.max(1,Math.abs(y(d.open)-y(d.close))));
+
+  // EMAs
+  const drawEma=(cls, key)=>{
+    if(!data.some(d=>d[key]!=null)) return;
+    g.append("path").datum(data).attr("class",cls)
+      .attr("d",d3.line().defined(d=>d[key]!=null).x((d,i)=>x(i)).y(d=>y(d[key])));
+  };
+  drawEma("ema-fast","ema_fast");
+  drawEma("ema-slow","ema_slow");
+  drawEma("ema-trend","ema_trend");
+
+  // signals
+  const sigs=data.filter(d=>d.signal);
+  g.selectAll(".signal-marker").data(sigs).enter().append("circle")
+    .attr("class",d=>"signal-marker "+(d.signal==="LONG"?"long":"short"))
+    .attr("cx",d=>x(data.indexOf(d))).attr("cy",d=>y(d.close)).attr("r",6)
+    .on("mouseover",(ev,d)=>showTip(ev,d)).on("mouseout",hideTip);
+
+  // axes
+  g.append("g").attr("class","axis").attr("transform",`translate(0,${PH})`)
+    .call(d3.axisBottom(x).ticks(10).tickFormat(i=>{const d=data[Math.floor(i)];if(!d)return"";const dt=new Date(d.datetime);return dt.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});}));
+  g.append("g").attr("class","axis").call(d3.axisLeft(y).ticks(8));
+
+  // crosshair overlay
+  const focus=g.append("g").style("display","none");
+  focus.append("line").attr("class","crosshair").attr("y1",0).attr("y2",PH);
+  focus.append("line").attr("class","crosshair").attr("x1",0).attr("x2",W);
+  svg.append("rect").attr("transform",`translate(${M.left},${M.top})`).attr("width",W).attr("height",PH)
+    .style("fill","none").style("pointer-events","all")
+    .on("mouseover",()=>focus.style("display",null))
+    .on("mouseout",()=>{focus.style("display","none");hideTip();})
+    .on("mousemove",function(ev){
+      const [mx,my]=d3.pointer(ev);
+      const i=Math.round(x.invert(mx-M.left));
+      if(i>=0&&i<data.length){
+        const d=data[i];
+        focus.select("line:nth-child(1)").attr("x1",x(i)).attr("x2",x(i));
+        focus.select("line:nth-child(2)").attr("y1",my-M.top).attr("y2",my-M.top);
+        showTip(ev,d);
+      }
+    });
+}
+
+/* ── RSI chart ───────────────────────────────────────── */
+function drawRSI(data){
+  d3.select("#rsiChart").selectAll("*").remove();
+  if(!data.length) return;
+  const svg=d3.select("#rsiChart").append("svg").attr("width",W+M.left+M.right).attr("height",RH+M.top+M.bottom);
+  const g=svg.append("g").attr("transform",`translate(${M.left},${M.top})`);
+  const x=d3.scaleLinear().domain([0,data.length-1]).range([0,W]);
+  const y=d3.scaleLinear().domain([0,100]).range([RH,0]);
+  g.append("rect").attr("class","rsi-zone").attr("x",0).attr("y",y(70)).attr("width",W).attr("height",y(0)-y(30));
+  [30,50,70].forEach(l=>{g.append("line").attr("x1",0).attr("x2",W).attr("y1",y(l)).attr("y2",y(l)).attr("stroke","#2a3f5f").attr("stroke-dasharray","3,3");});
+  const rd=data.filter(d=>d.rsi!=null);
+  g.append("path").datum(rd).attr("class","rsi-line").attr("d",d3.line().x(d=>x(data.indexOf(d))).y(d=>y(d.rsi)));
+  g.append("g").attr("class","axis").attr("transform",`translate(0,${RH})`).call(d3.axisBottom(x).ticks(10).tickFormat(""));
+  g.append("g").attr("class","axis").call(d3.axisLeft(y).ticks(5));
+}
+
+/* ── Volume chart ────────────────────────────────────── */
+function drawVolume(data){
+  d3.select("#volumeChart").selectAll("*").remove();
+  if(!data.length) return;
+  const svg=d3.select("#volumeChart").append("svg").attr("width",W+M.left+M.right).attr("height",VH+M.top+M.bottom);
+  const g=svg.append("g").attr("transform",`translate(${M.left},${M.top})`);
+  const x=d3.scaleLinear().domain([0,data.length-1]).range([0,W]);
+  const y=d3.scaleLinear().domain([0,d3.max(data,d=>d.volume)||1]).range([VH,0]);
+  const bw=Math.max(1,W/data.length*.8);
+  g.selectAll(".volume-bar").data(data).enter().append("rect")
+    .attr("class",d=>"volume-bar "+(d.close>=d.open?"up":"down"))
+    .attr("x",(d,i)=>x(i)-bw/2).attr("y",d=>y(d.volume)).attr("width",bw).attr("height",d=>VH-y(d.volume));
+  g.append("g").attr("class","axis").attr("transform",`translate(0,${VH})`).call(d3.axisBottom(x).ticks(10).tickFormat(""));
+  g.append("g").attr("class","axis").call(d3.axisLeft(y).ticks(4).tickFormat(d3.format(".2s")));
+}
+
+/* ════════════════════════════════════════════════════════
+   UI HELPERS
+   ════════════════════════════════════════════════════════ */
+
+function updateStats(s){
+  if(s){
+    $("sPrice").textContent=s.last_price.toFixed(2);
+    $("sSignals").textContent=s.signals;
+    $("sLong").textContent=s.long_signals;
+    $("sShort").textContent=s.short_signals;
+  }
+  $("sBars").textContent=DATA.length;
+  if(DATA.length) $("sPrice").textContent=DATA[DATA.length-1].close.toFixed(2);
+}
+
+function setConn(ok){
+  const b=$("connBadge"), t=$("connText");
+  if(ok){b.className="conn-badge live";t.textContent="LIVE";}
+  else  {b.className="conn-badge dead";t.textContent="DISCONNECTED";}
+}
+
+function setRegime(r){
+  if(!r) return;
+  const b=$("regimeBadge");
+  b.textContent=r.replace("_"," ").toUpperCase();
+  b.className="regime-badge "+r;
+}
+
+function updateTimestamp(iso){
+  const d=new Date(iso);
+  $("tsLabel").textContent="Updated "+d.toLocaleTimeString();
+}
+
+function flashLatestSignal(){
+  // Add flash class to the last signal circle
+  const circles = document.querySelectorAll(".signal-marker");
+  if(circles.length){
+    const last=circles[circles.length-1];
+    last.classList.add("signal-flash");
+    setTimeout(()=>last.classList.remove("signal-flash"),1600);
+  }
+}
+
+/* ── Tooltip ─────────────────────────────────────────── */
+function showTip(ev,d){
+  const tt=$("tooltip");
+  const dt=new Date(d.datetime);
+  let h=`<div class="tooltip-row"><span class="tooltip-label">Time</span><span class="tooltip-value">${dt.toLocaleString()}</span></div>`;
+  h+=row("Open",d.open.toFixed(2))+row("High",d.high.toFixed(2))+row("Low",d.low.toFixed(2))+row("Close",d.close.toFixed(2));
+  h+=row("Volume",d.volume.toLocaleString());
+  if(d.rsi!=null) h+=row("RSI",d.rsi.toFixed(1));
+  if(d.signal){
+    const c=d.signal==="LONG"?"#00ff88":"#ff4444";
+    h+=`<div class="tooltip-row"><span class="tooltip-label">Signal</span><span class="tooltip-value" style="color:${c}">${d.signal}</span></div>`;
+    if(d.ml_score!=null) h+=row("Confidence",(d.ml_score*100).toFixed(1)+"%");
+  }
+  if(d.regime) h+=row("Regime",d.regime);
+  if(d.shock_detected) h+=`<div class="tooltip-row"><span class="tooltip-label">Shock</span><span class="tooltip-value" style="color:#ffaa00">DETECTED</span></div>`;
+  tt.innerHTML=h; tt.style.display="block";
+  tt.style.left=(ev.pageX+14)+"px"; tt.style.top=(ev.pageY-14)+"px";
+}
+function row(l,v){return `<div class="tooltip-row"><span class="tooltip-label">${l}</span><span class="tooltip-value">${v}</span></div>`;}
+function hideTip(){$("tooltip").style.display="none";}
+
+/* ════════════════════════════════════════════════════════
+   INIT
+   ════════════════════════════════════════════════════════ */
+
+function switchSymbol(){
+  unsubscribe();
+  loadHistoryThenSubscribe();
+}
+
+window.addEventListener("DOMContentLoaded",()=>{
+  connectSocket();
+  symSel.addEventListener("change",switchSymbol);
+  tfSel.addEventListener("change",switchSymbol);
+  barInp.addEventListener("change",switchSymbol);
+});
+
+window.addEventListener("resize",()=>{
+  W=Math.min(1600,innerWidth-80)-M.left-M.right;
+  if(DATA.length) fullRedraw();
+});
+</script>
+</body>
+</html>
